@@ -1,0 +1,13 @@
+# Pipeline CI/CD centralizada - BDN GitLab CI
+# Este arquivo serve como ponto de entrada para todas as pipelines.
+# A lógica está modularizada em .gitlab/ci/ para facilitar manutenção.
+
+include:
+  # Configurações base
+  - local: .gitlab/ci/stages.yml
+  - local: .gitlab/ci/workflow.yml
+  - local: .gitlab/ci/variables.yml
+
+  # Jobs por responsabilidade
+  - local: .gitlab/ci/jobs/changelog-develop.yml
+  - local: .gitlab/ci/jobs/release-homolog.yml

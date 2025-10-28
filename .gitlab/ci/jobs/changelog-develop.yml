@@ -1,0 +1,104 @@
+# Job: Regenera CHANGELOG.md em develop listando merges por tag
+# Em develop, recompila o CHANGELOG.md listando somente merges cujo DESTINO é develop,
+# separados por tags. Considera merges de qualquer origem (feature/*, fix/*, chore/*, etc).
+# Inclui seção "## Unreleased" (última tag..origin/develop).
+changelog_develop:
+  stage: analyze
+  variables:
+    GIT_STRATEGY: fetch
+    GIT_DEPTH: 0
+  rules:
+    - if: '$CI_COMMIT_TAG'
+      when: never
+    - if: '$CI_COMMIT_MESSAGE =~ /\[skip ci\]/'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
+      when: on_success
+  before_script:
+    - source .gitlab/ci/scripts/changelog-functions.sh
+  script:
+    - set -euo pipefail
+    - normalize_repo develop
+    - |
+      ROOT_CHANGELOG="${CI_PROJECT_DIR}/CHANGELOG.md"
+      TMP_CL="$(mktemp)"
+
+      echo "# Changelog" > "${TMP_CL}"
+      echo >> "${TMP_CL}"
+
+      # Lista tags por data de criação (ascendente)
+      mapfile -t TAGS < <(git for-each-ref --format='%(creatordate:iso8601)%09%(refname:short)' refs/tags | sort | awk -F'\t' '{print $2}')
+
+      # Gera seções por tag (prev..this)
+      PREV=""
+      for THIS in "${TAGS[@]}"; do
+        if [ -z "${PREV}" ]; then
+          BASE="$(git rev-list --max-parents=0 "${THIS}" | tail -n 1)"
+          RANGE="${BASE}..${THIS}"
+        else
+          RANGE="${PREV}..${THIS}"
+        fi
+
+        LOG="$(merges_to_develop "${RANGE}")"
+        if [ -n "${LOG}" ]; then
+          echo "## ${THIS}" >> "${TMP_CL}"
+          echo >> "${TMP_CL}"
+          while IFS= read -r L; do
+            [ -n "${L}" ] || continue
+            HASH="${L%%$'\x1F'*}"
+            REST="${L#*$'\x1F'}"
+            SUBJECT="${REST%%$'\x1F'*}"
+            BODY_RAW="${REST#*$'\x1F'}"
+            BODY="$(printf "%s" "${BODY_RAW}" | sanitize_body)"
+            if [ -n "${BODY}" ]; then
+              printf -- "- %s — %s (%s)\n" "${SUBJECT}" "${BODY}" "$(link_commit "${HASH}")" >> "${TMP_CL}"
+            else
+              printf -- "- %s (%s)\n" "${SUBJECT}" "$(link_commit "${HASH}")" >> "${TMP_CL}"
+            fi
+          done <<< "${LOG}"
+          echo >> "${TMP_CL}"
+        fi
+        PREV="${THIS}"
+      done
+
+      # Seção Unreleased: última tag .. origin/develop
+      if [ -n "${PREV:-}" ]; then
+        RANGE="${PREV}..origin/develop"
+      else
+        RANGE="origin/develop"
+      fi
+      UNREL_LOG="$(merges_to_develop "${RANGE}")"
+      if [ -n "${UNREL_LOG}" ]; then
+        echo "## Unreleased — $(now_tz)" >> "${TMP_CL}"
+        echo >> "${TMP_CL}"
+        while IFS= read -r L; do
+          [ -n "${L}" ] || continue
+          HASH="${L%%$'\x1F'*}"
+          REST="${L#*$'\x1F'}"
+          SUBJECT="${REST%%$'\x1F'*}"
+          BODY_RAW="${REST#*$'\x1F'}"
+          BODY="$(printf "%s" "${BODY_RAW}" | sanitize_body)"
+          if [ -n "${BODY}" ]; then
+            printf -- "- %s — %s (%s)\n" "${SUBJECT}" "${BODY}" "$(link_commit "${HASH}")" >> "${TMP_CL}"
+          else
+            printf -- "- %s (%s)\n" "${SUBJECT}" "$(link_commit "${HASH}")" >> "${TMP_CL}"
+          fi
+        done <<< "${UNREL_LOG}"
+        echo >> "${TMP_CL}"
+      fi
+
+      mv "${TMP_CL}" "${ROOT_CHANGELOG}"
+
+      echo "----- PREVIEW ${ROOT_CHANGELOG} -----"
+      sed -n '1,240p' "${ROOT_CHANGELOG}" || true
+      echo "------------------------------------"
+    - setup_git_user
+    - git add CHANGELOG.md
+    - git commit -m "docs(changelog): Merge(s) para develop [to changelog]" || { echo "Nada novo para commitar."; exit 0; }
+    - setup_git_remote
+    - git push origin develop
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - CHANGELOG.md

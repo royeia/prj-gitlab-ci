@@ -1,0 +1,98 @@
+# Job: Cria tag RC em homolog e congela CHANGELOG
+# Em homolog, cria nova tag RC e insere seção da tag com merges do intervalo anterior,
+# filtrando SOMENTE merges com DESTINO develop (origem livre) e sanitizando o corpo.
+tag_and_freeze_changelog_on_homolog:
+  stage: release
+  variables:
+    GIT_STRATEGY: fetch
+    GIT_DEPTH: 0
+  rules:
+    - if: '$CI_COMMIT_TAG'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "homolog"'
+      when: on_success
+  before_script:
+    - source .gitlab/ci/scripts/changelog-functions.sh
+    - source .gitlab/ci/scripts/version-functions.sh
+  script:
+    - set -euo pipefail
+    # Valida variáveis necessárias
+    - |
+      if [ -z "${PRIVATE_TOKEN+x}" ]; then echo "❌ PRIVATE_TOKEN ausente."; exit 1; fi
+      if [ -z "${PROJECT_ID+x}"   ]; then echo "❌ PROJECT_ID ausente."; exit 1; fi
+      if [ -z "${CI_API_V4_URL+x}" ]; then echo "❌ CI_API_V4_URL ausente."; exit 1; fi
+    - normalize_repo homolog
+    # Extrai versão base do pom.xml
+    - BASE_VERSION="$(extract_base_version pom.xml)"
+    - echo "Versão base: ${BASE_VERSION}"
+    # Calcula próximo número RC
+    - NEXT_RC="$(get_next_rc_number "${BASE_VERSION}")"
+    - TAG_NAME="${BASE_VERSION}-rc.${NEXT_RC}"
+    - REF_SHA="${CI_COMMIT_SHA}"
+    # Verifica se tag já existe
+    - |
+      echo "Verificando se a tag '${TAG_NAME}' já existe…"
+      if tag_exists "${TAG_NAME}"; then
+        echo "ℹ️ Tag '${TAG_NAME}' já existe. Nada a fazer."
+        exit 0
+      fi
+    # Cria a nova tag
+    - create_tag "${TAG_NAME}" "${REF_SHA}"
+    - git fetch --tags --prune
+    # Determina range de commits (tag anterior até atual)
+    - PREV_TAG="$(get_previous_tag "${TAG_NAME}")"
+    - |
+      if [ -n "${PREV_TAG}" ]; then
+        RANGE="${PREV_TAG}..${TAG_NAME}"
+      else
+        BASE="$(git rev-list --max-parents=0 "${TAG_NAME}" | tail -n 1)"
+        RANGE="${BASE}..${TAG_NAME}"
+      fi
+    # Gera log dos merges para develop
+    - LOG="$(merges_to_develop "${RANGE}")"
+    # Atualiza CHANGELOG.md
+    - |
+      ROOT_CHANGELOG="${CI_PROJECT_DIR}/CHANGELOG.md"
+      [ -f "${ROOT_CHANGELOG}" ] || { echo "# Changelog" > "${ROOT_CHANGELOG}"; echo >> "${ROOT_CHANGELOG}"; }
+
+      TMP_OUT="$(mktemp)"
+      {
+        # Cabeçalho
+        head -n 1 "${ROOT_CHANGELOG}" | grep -q "^# Changelog" || echo "# Changelog"
+        head -n 1 "${ROOT_CHANGELOG}" | grep -q "^# Changelog" && head -n 1 "${ROOT_CHANGELOG}"
+        echo
+
+        # Nova seção da tag
+        echo "## ${TAG_NAME}"
+        echo
+        if [ -n "${LOG}" ]; then
+          while IFS= read -r L; do
+            [ -n "${L}" ] || continue
+            HASH="${L%%$'\x1F'*}"
+            REST="${L#*$'\x1F'}"
+            SUBJECT="${REST%%$'\x1F'*}"
+            BODY_RAW="${REST#*$'\x1F'}"
+            BODY="$(printf "%s" "${BODY_RAW}" | sanitize_body)"
+            if [ -n "${BODY}" ]; then
+              printf -- "- %s — %s (%s)\n" "${SUBJECT}" "${BODY}" "$(link_commit "${HASH}")"
+            else
+              printf -- "- %s (%s)\n" "${SUBJECT}" "$(link_commit "${HASH}")"
+            fi
+          done <<< "${LOG}"
+        fi
+        echo
+
+        # Conteúdo existente (exceto cabeçalho)
+        tail -n +2 "${ROOT_CHANGELOG}" || true
+      } > "${TMP_OUT}"
+
+      mv "${TMP_OUT}" "${ROOT_CHANGELOG}"
+
+      echo "----- PREVIEW ${ROOT_CHANGELOG} -----"
+      sed -n '1,240p' "${ROOT_CHANGELOG}" || true
+      echo "------------------------------------"
+    - setup_git_user
+    - git add CHANGELOG.md
+    - git commit -m "docs(changelog):${TAG_NAME} (merges para develop de qualquer origem; corpo sanitizado) [skip ci]" || echo "Sem alterações no CHANGELOG."
+    - setup_git_remote
+    - git push origin homolog || true

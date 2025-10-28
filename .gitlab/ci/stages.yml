@@ -1,0 +1,4 @@
+# Definição dos estágios da pipeline
+stages:
+  - analyze
+  - release

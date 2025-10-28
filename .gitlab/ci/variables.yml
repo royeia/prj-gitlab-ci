@@ -1,0 +1,4 @@
+# Variáveis globais e configurações compartilhadas
+variables:
+  GIT_STRATEGY: fetch
+  GIT_DEPTH: 0
