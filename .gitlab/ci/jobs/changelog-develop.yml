@@ -17,9 +17,10 @@ changelog_develop:
   before_script:
     - source .gitlab/ci/scripts/changelog-functions.sh
   script:
-    - set -euo pipefail
-    - normalize_repo develop
     - |
+      set -euo pipefail
+      normalize_repo develop
+
       ROOT_CHANGELOG="${CI_PROJECT_DIR}/CHANGELOG.md"
       TMP_CL="$(mktemp)"
 
@@ -92,11 +93,12 @@ changelog_develop:
       echo "----- PREVIEW ${ROOT_CHANGELOG} -----"
       sed -n '1,240p' "${ROOT_CHANGELOG}" || true
       echo "------------------------------------"
-    - setup_git_user
-    - git add CHANGELOG.md
-    - git commit -m "docs(changelog): merges para develop (todas origens), por tag; corpo sanitizado [skip ci]" || { echo "Nada novo para commitar."; exit 0; }
-    - setup_git_remote
-    - git push origin develop
+
+      setup_git_user
+      git add CHANGELOG.md
+      git commit -m "docs(changelog): merges para develop (todas origens), por tag; corpo sanitizado [skip ci]" || { echo "Nada novo para commitar."; exit 0; }
+      setup_git_remote
+      git push origin develop
   artifacts:
     when: always
     expire_in: 7 days
