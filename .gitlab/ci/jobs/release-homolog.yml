@@ -12,8 +12,8 @@ tag_and_freeze_changelog_on_homolog:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "homolog"'
       when: on_success
   before_script:
-    - source .gitlab/ci/scripts/changelog-functions.sh
-    - source .gitlab/ci/scripts/version-functions.sh
+    - source ${CI_PROJECT_DIR}/.gitlab/ci/scripts/changelog-functions.sh
+    - source ${CI_PROJECT_DIR}/.gitlab/ci/scripts/version-functions.sh
   script:
     - |
       set -euo pipefail
