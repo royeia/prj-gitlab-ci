@@ -1,0 +1,86 @@
+sync_mr_templates:
+  stage: .pre
+  rules:
+    # NOTA: Atualmente configurado para executar APENAS via agendamento (schedule).
+    # Quando estiver pronto para sincronizar automaticamente a cada push, descomente a regra abaixo:
+    # - if: '$CI_PIPELINE_SOURCE == "push"'
+    #   changes:
+    #     - .gitlab/merge_request_templates/**/*.md
+    #   when: on_success
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: always
+  before_script:
+    - |
+      # Valida variáveis obrigatórias
+      if [ -z "${SYNC_TOKEN+x}" ]; then
+        echo "❌ SYNC_TOKEN não configurado. Configure em CI/CD Settings > Variables"
+        exit 1
+      fi
+      if [ -z "${MICROSERVICES_LIST+x}" ]; then
+        echo "❌ MICROSERVICES_LIST não configurado. Configure em CI/CD Settings > Variables"
+        echo "   Exemplo: bdn/repo1 bdn/repo2 bdn/repo3"
+        exit 1
+      fi
+  script:
+    - set -euo pipefail
+    - |
+      TEMPLATE_DIR=".gitlab/merge_request_templates"
+
+      # Verifica se a pasta de templates existe
+      if [ ! -d "${TEMPLATE_DIR}" ]; then
+        echo "❌ Diretório ${TEMPLATE_DIR} não encontrado"
+        exit 1
+      fi
+
+      # Para cada microserviço
+      for REPO in ${MICROSERVICES_LIST}; do
+        echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        echo "📦 Sincronizando templates para ${REPO}..."
+
+        TEMP_DIR="temp_${REPO//\//_}"
+
+        # Clona o microserviço
+        if ! git clone --depth 1 --single-branch --branch develop \
+             "https://oauth2:${SYNC_TOKEN}@${CI_SERVER_HOST}/${REPO}.git" "${TEMP_DIR}"; then
+          echo "⚠️  Erro ao clonar ${REPO}, pulando..."
+          continue
+        fi
+
+        cd "${TEMP_DIR}"
+
+        # Cria diretório se não existir
+        mkdir -p .gitlab/merge_request_templates
+
+        # Copia templates
+        rm -rf .gitlab/merge_request_templates/*
+        cp -r "../${TEMPLATE_DIR}/"* .gitlab/merge_request_templates/
+
+        # Verifica se há mudanças
+        if git diff --quiet; then
+          echo "ℹ️  Nenhuma mudança em ${REPO}"
+          cd ..
+          rm -rf "${TEMP_DIR}"
+          continue
+        fi
+
+        # Commit e push
+        git config user.name "${GITLAB_USER_NAME:-Template Sync Bot}"
+        git config user.email "${GITLAB_USER_EMAIL:-ci-bot@example.com}"
+        git add .gitlab/merge_request_templates/
+
+        if git commit -m "chore: sync MR templates from bdn-gitlab-ci [skip ci]"; then
+          if git push origin develop; then
+            echo "✅ Templates sincronizados em ${REPO}"
+          else
+            echo "❌ Erro ao fazer push em ${REPO}"
+          fi
+        else
+          echo "ℹ️  Sem mudanças para commitar em ${REPO}"
+        fi
+
+        cd ..
+        rm -rf "${TEMP_DIR}"
+      done
+
+      echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+      echo "✅ Sincronização concluída"
