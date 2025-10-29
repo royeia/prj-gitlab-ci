@@ -1,4 +1,5 @@
 # Definição dos estágios da pipeline
 stages:
   - analyze
+  - deploy
   - release
