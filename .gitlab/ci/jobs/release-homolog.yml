@@ -11,19 +11,109 @@ tag_and_freeze_changelog_on_homolog:
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "homolog"'
       when: on_success
-  before_script:
-    - source ${CI_PROJECT_DIR}/.gitlab/ci/scripts/changelog-functions.sh
-    - source ${CI_PROJECT_DIR}/.gitlab/ci/scripts/version-functions.sh
   script:
     - |
       set -euo pipefail
 
+      # ========== Funções auxiliares - Changelog ==========
+      link_commit() {
+        local hash="$1"
+        if [ -n "${CI_PROJECT_URL:-}" ]; then
+          printf "%s/-/commit/%s" "$CI_PROJECT_URL" "$hash"
+        else
+          printf "%s" "$hash"
+        fi
+      }
+
+      sanitize_body() {
+        tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | tr -d '#'
+      }
+
+      merges_to_develop() {
+        local RANGE="$1"
+        git log --merges --pretty=format:'%H%x1F%s%x1F%b' ${RANGE} 2>/dev/null \
+          | awk -F $'\x1F' '
+              {
+                subj=$2
+                if (subj ~ / into '\''?develop'\''?\)?$/ || subj ~ /^Merge pull request .* into develop$/) {
+                  print $0
+                }
+              }' || true
+      }
+
+      # ========== Funções auxiliares - Versionamento ==========
+      extract_base_version() {
+        local POM="$1"
+        [ -f "${POM}" ] || { echo "❌ pom.xml não encontrado na raiz." >&2; return 1; }
+
+        local RAW_VER="$(awk '
+          BEGIN{inparent=0}
+          /<parent>/ {inparent=1}
+          /<\/parent>/ {inparent=0; next}
+          inparent==0 && match($0, /<version>[[:space:]]*([^<]+)[[:space:]]*<\/version>/, m) { print m[1]; exit }
+        ' "${POM}")"
+
+        if echo "${RAW_VER}" | grep -q '^\${[^}]\+}$'; then
+          local PROP_NAME="$(printf "%s" "${RAW_VER}" | sed -E 's/^\$\{([^}]+)\}$/\1/')"
+          local PROP_VAL="$(awk -v p="${PROP_NAME}" 'match($0, "<"p">[[:space:]]*([^<]+)[[:space:]]*</"p">", m) { print m[1]; exit }' "${POM}")"
+          RAW_VER="${PROP_VAL:-${RAW_VER}}"
+        fi
+
+        [ -n "${RAW_VER}" ] || { echo "❌ Não foi possível determinar a versão do POM." >&2; return 1; }
+
+        local BASE_VERSION="$(printf "%s" "${RAW_VER}" | sed -E 's/-SNAPSHOT$//' | sed -E 's/^([0-9]+(\.[0-9]+){0,2}).*/\1/')"
+        [ -n "${BASE_VERSION}" ] || { echo "❌ Versão base inválida: '${RAW_VER}'" >&2; return 1; }
+
+        echo "${BASE_VERSION}"
+      }
+
+      get_next_rc_number() {
+        local BASE_VERSION="$1"
+        local LAST_RC_NUM="$(curl -sS --fail --header "PRIVATE-TOKEN: ${PRIVATE_TOKEN}" \
+          --get --data-urlencode "search=${BASE_VERSION}-rc." \
+          "${CI_API_V4_URL}/projects/${PROJECT_ID}/repository/tags" \
+          | sed -n "s/.*\"name\":\"${BASE_VERSION}-rc\.\\([0-9]\\+\\)\".*/\\1/p" \
+          | sort -n | tail -1 || true)"
+        echo $(( ${LAST_RC_NUM:-0} + 1 ))
+      }
+
+      tag_exists() {
+        local TAG_NAME="$1"
+        curl -sS --header "PRIVATE-TOKEN: ${PRIVATE_TOKEN}" --fail \
+          "${CI_API_V4_URL}/projects/${PROJECT_ID}/repository/tags/${TAG_NAME}" >/dev/null 2>&1
+      }
+
+      create_tag() {
+        local TAG_NAME="$1"
+        local REF_SHA="$2"
+        echo "Criando tag '${TAG_NAME}' em '${REF_SHA}'…"
+        curl --fail --show-error --silent \
+          --request POST \
+          --header "PRIVATE-TOKEN: ${PRIVATE_TOKEN}" \
+          --data "tag_name=${TAG_NAME}" \
+          --data "ref=${REF_SHA}" \
+          --data-urlencode "message=Release ${TAG_NAME} [skip ci]" \
+          --url "${CI_API_V4_URL}/projects/${PROJECT_ID}/repository/tags"
+        echo "✅ Tag criada: ${TAG_NAME}"
+      }
+
+      get_previous_tag() {
+        local CURRENT_TAG="$1"
+        git for-each-ref --format='%(creatordate:iso8601)%09%(refname:short)' refs/tags \
+          | sort | awk -F'\t' '{print $2}' \
+          | awk -v t="${CURRENT_TAG}" '{a[++n]=$0} END{for(i=1;i<=n;i++){if(a[i]==t && i>1){print a[i-1]; exit}}}' || true
+      }
+
+      # ========== Início do script principal ==========
       # Valida variáveis necessárias
       if [ -z "${PRIVATE_TOKEN+x}" ]; then echo "❌ PRIVATE_TOKEN ausente."; exit 1; fi
       if [ -z "${PROJECT_ID+x}"   ]; then echo "❌ PROJECT_ID ausente."; exit 1; fi
       if [ -z "${CI_API_V4_URL+x}" ]; then echo "❌ CI_API_V4_URL ausente."; exit 1; fi
 
-      normalize_repo homolog
+      # Normaliza repositório
+      git fetch --all --tags --prune
+      git fetch origin homolog || true
+      git checkout -B homolog origin/homolog || git checkout -B homolog
 
       # Extrai versão base do pom.xml
       BASE_VERSION="$(extract_base_version pom.xml)"
@@ -98,8 +188,10 @@ tag_and_freeze_changelog_on_homolog:
       sed -n '1,240p' "${ROOT_CHANGELOG}" || true
       echo "------------------------------------"
 
-      setup_git_user
+      # Configura git e faz push
+      git config user.name  "${GITLAB_USER_NAME:-CI Bot}"
+      git config user.email "${GITLAB_USER_EMAIL:-ci-bot@example.com}"
       git add CHANGELOG.md
       git commit -m "docs(changelog): ${TAG_NAME} (merges para develop de qualquer origem; corpo sanitizado) [skip ci]" || echo "Sem alterações no CHANGELOG."
-      setup_git_remote
+      git remote set-url origin "https://oauth2:${PRIVATE_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
       git push origin homolog || true

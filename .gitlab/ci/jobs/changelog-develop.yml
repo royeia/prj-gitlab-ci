@@ -14,12 +14,44 @@ changelog_develop:
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
       when: on_success
-  before_script:
-    - source ${CI_PROJECT_DIR}/.gitlab/ci/scripts/changelog-functions.sh
   script:
     - |
       set -euo pipefail
-      normalize_repo develop
+
+      # ========== Funções auxiliares ==========
+      now_tz() {
+        date -u -d '-3 hours' +'%Y-%m-%d %H:%M:%S UTC-03:00'
+      }
+
+      link_commit() {
+        local hash="$1"
+        if [ -n "${CI_PROJECT_URL:-}" ]; then
+          printf "%s/-/commit/%s" "$CI_PROJECT_URL" "$hash"
+        else
+          printf "%s" "$hash"
+        fi
+      }
+
+      sanitize_body() {
+        tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//' | tr -d '#'
+      }
+
+      merges_to_develop() {
+        local RANGE="$1"
+        git log --merges --pretty=format:'%H%x1F%s%x1F%b' ${RANGE} 2>/dev/null \
+          | awk -F $'\x1F' '
+              {
+                subj=$2
+                if (subj ~ / into '\''?develop'\''?\)?$/ || subj ~ /^Merge pull request .* into develop$/) {
+                  print $0
+                }
+              }' || true
+      }
+
+      # ========== Normaliza repositório ==========
+      git fetch --all --tags --prune
+      git fetch origin develop || true
+      git checkout -B develop origin/develop || git checkout -B develop
 
       ROOT_CHANGELOG="${CI_PROJECT_DIR}/CHANGELOG.md"
       TMP_CL="$(mktemp)"
@@ -94,10 +126,12 @@ changelog_develop:
       sed -n '1,240p' "${ROOT_CHANGELOG}" || true
       echo "------------------------------------"
 
-      setup_git_user
+      # Configura git e faz push
+      git config user.name  "${GITLAB_USER_NAME:-CI Bot}"
+      git config user.email "${GITLAB_USER_EMAIL:-ci-bot@example.com}"
       git add CHANGELOG.md
       git commit -m "docs(changelog): merges para develop (todas origens), por tag; corpo sanitizado [skip ci]" || { echo "Nada novo para commitar."; exit 0; }
-      setup_git_remote
+      git remote set-url origin "https://oauth2:${PRIVATE_TOKEN:-token-not-required}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
       git push origin develop
   artifacts:
     when: always
